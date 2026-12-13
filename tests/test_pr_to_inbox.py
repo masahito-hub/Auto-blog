@@ -1,0 +1,157 @@
+"""Tests for scripts/pr_to_inbox.py and scripts/draft_postcheck.py (no network)."""
+
+import io
+import sqlite3
+import zipfile
+
+import pytest
+
+from scripts import draft_postcheck as pc
+from scripts import pr_to_inbox as p2i
+
+HEAD = "abcdef1234567890abcdef1234567890abcdef12"
+POST = """---
+title: テスト記事
+slug: test-article
+status: publish
+featured_image: images/hero.png
+---
+本文です。
+
+![図](images/fig1.png)
+"""
+
+
+class FakeGH:
+    def __init__(self, comments, files=None, post=POST, images=("hero.png", "fig1.png")):
+        self._comments = comments
+        self._files = files or ["content/pilot/test-article/post.md"]
+        self._post = post
+        self._images = images
+        self.posted = []
+        self.labels = []
+
+    def ready_prs(self, label):
+        return [{"number": 7, "head": {"sha": HEAD}}]
+
+    def comments(self, number):
+        return self._comments
+
+    def changed_files(self, number):
+        return self._files
+
+    def list_dir(self, path, ref):
+        return [{"type": "file", "name": n, "path": f"{path}/{n}"} for n in self._images]
+
+    def file_bytes(self, path, ref):
+        assert ref == HEAD
+        if path.endswith("post.md"):
+            return self._post.encode()
+        return b"\x89PNG fake"
+
+    def comment(self, number, body):
+        self.posted.append(body)
+
+    def swap_label(self, number, remove, add):
+        self.labels.append((remove, add))
+
+
+def run(tmp_path, gh, apply=True):
+    ledger = p2i.Ledger(tmp_path / "ledger.json")
+    n = p2i.run(gh, tmp_path / "inbox", ledger, apply, out=lambda *_: None)
+    return n, ledger
+
+
+def test_reviewed_sha_takes_latest():
+    assert p2i.reviewed_sha(["REVIEW: PASS 1111111", "x\nREVIEW: PASS abcdef1"]) == "abcdef1"
+    assert p2i.reviewed_sha(["looks good"]) is None
+
+
+def test_happy_path_queues_zip_forces_draft_and_swaps_label(tmp_path):
+    gh = FakeGH(["REVIEW: PASS abcdef1"])
+    n, ledger = run(tmp_path, gh)
+    assert n == 1
+    z = tmp_path / "inbox" / "test-article-abcdef1.zip"
+    assert z.exists()
+    with zipfile.ZipFile(io.BytesIO(z.read_bytes())) as zf:
+        names = set(zf.namelist())
+        assert names == {"post.md", "images/hero.png", "images/fig1.png"}
+        assert "status: draft" in zf.read("post.md").decode()
+    assert gh.labels == [("ready-to-draft", "drafted")]
+    assert ledger.seen("test-article-abcdef1.zip")
+
+
+def test_stale_review_is_not_reused(tmp_path):
+    gh = FakeGH(["REVIEW: PASS 1234567"])
+    n, _ = run(tmp_path, gh)
+    assert n == 0
+    assert not (tmp_path / "inbox").exists()
+    assert "再確認" in gh.posted[0]
+
+
+def test_rerun_does_not_queue_twice(tmp_path):
+    gh = FakeGH(["REVIEW: PASS abcdef1"])
+    run(tmp_path, gh)
+    n, _ = run(tmp_path, gh)
+    assert n == 0
+    assert "既に投入済み" in gh.posted[-1]
+
+
+@pytest.mark.parametrize(
+    "post,images,reason",
+    [
+        (POST.replace("featured_image: images/hero.png\n", ""), ("fig1.png",), "featured_image"),
+        (POST, ("hero.png",), "inline images missing"),
+        (POST.replace("![図](images/fig1.png)", ""), ("hero.png",), "no inline images"),
+    ],
+)
+def test_images_are_mandatory(tmp_path, post, images, reason):
+    gh = FakeGH(["REVIEW: PASS abcdef1"], post=post, images=images)
+    n, _ = run(tmp_path, gh)
+    assert n == 0
+    assert reason in gh.posted[0]
+    assert gh.labels == []
+
+
+def test_dry_run_writes_nothing(tmp_path):
+    gh = FakeGH(["REVIEW: PASS abcdef1"])
+    n, ledger = run(tmp_path, gh, apply=False)
+    assert n == 1
+    assert not (tmp_path / "inbox").exists()
+    assert gh.posted == [] and gh.labels == []
+    assert ledger.data == {}
+
+
+def test_postcheck_evaluate():
+    good = {"status": "draft", "featured_media": 5, "content": {"raw": '<p><img src="a"></p>'}}
+    assert pc.evaluate(good, 1) == []
+    bad = {"status": "publish", "featured_media": 0, "content": {"raw": "<p>x</p>"}}
+    probs = pc.evaluate(bad, 1)
+    assert len(probs) == 3
+
+
+def test_postcheck_waits_until_job_has_post_id(tmp_path, monkeypatch):
+    db = tmp_path / "q.db"
+    conn = sqlite3.connect(db)
+    conn.execute("CREATE TABLE jobs (id INTEGER PRIMARY KEY, file_path TEXT, state TEXT, "
+                 "wp_post_id INTEGER, wp_url TEXT, last_error TEXT)")
+    conn.execute("INSERT INTO jobs (file_path, state) VALUES ('/x/var/inbox/a-abcdef1.zip', 'queued')")
+    conn.commit()
+    conn.close()
+    ledger = p2i.Ledger(tmp_path / "l.json")
+    ledger.add("a-abcdef1.zip", {"inline_images": 1}, 7)
+    lines = pc.run(ledger, db, {}, None, True, None, out=lambda *_: None)
+    assert "待機" in lines[0]
+
+    conn = sqlite3.connect(db)
+    conn.execute("UPDATE jobs SET wp_post_id=390, state='done'")
+    conn.commit()
+    conn.close()
+    monkeypatch.setattr(pc, "fetch_post", lambda *a: {
+        "status": "draft", "featured_media": 9, "content": {"raw": "<img><img>"}})
+    lines = pc.run(ledger, db, {"base_url": "u", "user": "x", "password": "y"}, None, True, None,
+                   out=lambda *_: None)
+    assert "PASS" in lines[0]
+    assert ledger.data["a-abcdef1.zip"]["postcheck"]["post_id"] == 390
+    # checked entries are not checked again
+    assert pc.run(ledger, db, {}, None, True, None, out=lambda *_: None) == []
