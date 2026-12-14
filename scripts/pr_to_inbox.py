@@ -48,7 +48,6 @@ IMAGE_EXT = {".jpg", ".jpeg", ".png", ".gif", ".webp"}
 VERDICT_RE = re.compile(
     r"^\s*REVIEW:\s*(PASS|REVISE|BLOCKED)\s+([0-9a-f]{7,40})\b", re.IGNORECASE | re.MULTILINE
 )
-PNG_SIG = b"\x89PNG\r\n\x1a\n"
 MIN_IMAGE_BYTES = 1024
 INLINE_IMG_RE = re.compile(r"!\[[^\]]*\]\(([^)\s]+)")
 
@@ -159,20 +158,40 @@ def fetch_article(gh: GitHub, slug_dir: str, sha: str) -> Article:
     return art
 
 
+EXT_FORMATS = {
+    ".png": {"PNG"},
+    ".jpg": {"JPEG", "MPO"},
+    ".jpeg": {"JPEG", "MPO"},
+    ".gif": {"GIF"},
+    ".webp": {"WEBP"},
+}
+
+
 def check_image(name: str, data: bytes) -> None:
-    """Reject empty, tiny or undecodable images."""
+    """Reject empty, tiny, undecodable or mislabelled images.
+
+    Pillow is required: without it we cannot prove the bytes decode, so the
+    check fails closed instead of falling back to a signature check.
+    """
     if len(data) < MIN_IMAGE_BYTES:
         raise HandoffError(f"image too small or empty: {name} ({len(data)} bytes)")
     try:
         from PIL import Image
-
-        with Image.open(io.BytesIO(data)) as im:
-            im.verify()
     except ImportError:
-        if name.lower().endswith(".png") and not data.startswith(PNG_SIG):
-            raise HandoffError(f"not a PNG: {name}") from None
+        raise HandoffError(
+            "Pillow is required to verify images (pip install -r requirements.txt)"
+        ) from None
+    try:
+        with Image.open(io.BytesIO(data)) as im:
+            fmt = im.format
+            im.verify()  # structure / CRC
+        with Image.open(io.BytesIO(data)) as im:
+            im.load()  # full pixel decode: catches truncated data
     except Exception as e:  # PIL raises several types for broken files
         raise HandoffError(f"image cannot be decoded: {name} ({type(e).__name__})") from None
+    allowed = EXT_FORMATS.get(Path(name).suffix.lower())
+    if allowed is not None and fmt not in allowed:
+        raise HandoffError(f"image format {fmt} does not match extension: {name}")
 
 
 def normalize_and_validate(art: Article) -> dict:

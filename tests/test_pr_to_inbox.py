@@ -193,3 +193,44 @@ def test_postcheck_waits_until_job_has_post_id(tmp_path, monkeypatch):
     assert ledger.data["a-abcdef1.zip"]["postcheck"]["post_id"] == 390
     # checked entries are not checked again
     assert pc.run(ledger, db, {}, None, True, None, out=lambda *_: None) == []
+
+
+# --- check_image: fail closed (GPT 12/14 reproduction: no-Pillow fallback let junk through) ---
+
+def _jpeg_bytes(size=64):
+    import os
+    im = Image.frombytes("RGB", (size, size), os.urandom(size * size * 3))
+    buf = io.BytesIO()
+    im.save(buf, format="JPEG")
+    return buf.getvalue()
+
+
+PNG_SIG = b"\x89PNG\r\n\x1a\n"
+
+
+@pytest.mark.parametrize("name,data,reason", [
+    ("a.png", PNG_SIG + b"X" * 2048, "cannot be decoded"),
+    ("a.jpg", b"X" * 2048, "cannot be decoded"),
+    ("a.png", REAL_PNG[: len(REAL_PNG) // 2], "cannot be decoded"),  # truncated
+    ("a.png", _jpeg_bytes(), "does not match extension"),
+])
+def test_check_image_rejects_junk(name, data, reason):
+    with pytest.raises(p2i.HandoffError, match=reason):
+        p2i.check_image(name, data)
+
+
+def test_check_image_accepts_real_png_and_jpeg():
+    p2i.check_image("hero.png", REAL_PNG)
+    p2i.check_image("photo.jpg", _jpeg_bytes())
+
+
+@pytest.mark.parametrize("name,data", [
+    ("a.png", PNG_SIG + b"X" * 2048),
+    ("a.jpg", b"X" * 2048),
+    ("a.png", REAL_PNG),  # even a real image: without Pillow we cannot prove it
+])
+def test_check_image_fails_closed_without_pillow(monkeypatch, name, data):
+    import sys
+    monkeypatch.setitem(sys.modules, "PIL", None)  # makes `from PIL import Image` raise ImportError
+    with pytest.raises(p2i.HandoffError, match="Pillow is required"):
+        p2i.check_image(name, data)
