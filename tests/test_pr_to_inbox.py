@@ -234,3 +234,46 @@ def test_check_image_fails_closed_without_pillow(monkeypatch, name, data):
     monkeypatch.setitem(sys.modules, "PIL", None)  # makes `from PIL import Image` raise ImportError
     with pytest.raises(p2i.HandoffError, match="Pillow is required"):
         p2i.check_image(name, data)
+
+
+def test_article_dirs_any_depth_ignores_week_folder_files():
+    files = [
+        "work/2026-12-first-week/README.md",
+        "work/2026-12-first-week/manifest.json",
+        "work/2026-12-first-week/a-slug/brief.md",
+        "work/2026-12-first-week/a-slug/images/hero.png",
+        "work/2026-12-first-week/a-slug/post.md",
+        "work/2026-12-first-week/b-slug/images/fig.png",
+        "content/pilot/c-slug/post.md",
+        "work/post.md",
+    ]
+    assert p2i.article_dirs(files, "work") == [
+        "work/2026-12-first-week/a-slug",
+        "work/2026-12-first-week/b-slug",
+    ]
+    assert p2i.article_dirs(files, "content/pilot") == ["content/pilot/c-slug"]
+
+
+def test_total_cap_holds_across_runs(tmp_path, monkeypatch):
+    monkeypatch.setattr(p2i, "MAX_TOTAL", 1)
+    gh = FakeGH(["REVIEW: PASS abcdef1"])
+    n, _ = run(tmp_path, gh)
+    assert n == 1
+    gh2 = FakeGH(["REVIEW: PASS abcdef1"],
+                 files=["content/pilot/test-article/post.md", "content/pilot/other/post.md"])
+    n2, ledger = run(tmp_path, gh2)
+    assert n2 == 0
+    assert "既に投入済み" in gh2.posted[-1]
+    assert "累計の上限 1 本" in gh2.posted[-1]
+    assert len(ledger.data) == 1
+    assert gh2.labels == []  # held article keeps the PR in ready-to-draft
+
+
+def test_total_cap_in_dry_run(tmp_path, monkeypatch):
+    monkeypatch.setattr(p2i, "MAX_TOTAL", 1)
+    gh = FakeGH(["REVIEW: PASS abcdef1"],
+                files=["content/pilot/test-article/post.md", "content/pilot/other/post.md"])
+    lines = []
+    n = p2i.run(gh, tmp_path / "inbox", p2i.Ledger(tmp_path / "l.json"), False, out=lines.append)
+    assert n == 1
+    assert "累計の上限 1 本" in lines[-1]

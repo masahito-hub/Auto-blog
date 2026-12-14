@@ -43,6 +43,9 @@ CONTENT_PREFIX = os.environ.get("P2I_CONTENT_PREFIX", "content/pilot")
 LABEL_READY = os.environ.get("P2I_LABEL_READY", "ready-to-draft")
 LABEL_DONE = os.environ.get("P2I_LABEL_DONE", "drafted")
 MAX_PER_RUN = int(os.environ.get("P2I_MAX_PER_RUN", "5"))
+# Ceiling across all runs (counted in the ledger). The first rollout is capped
+# at 5 drafts; raising it is an explicit Owner decision (change the env value).
+MAX_TOTAL = int(os.environ.get("P2I_MAX_TOTAL", "5"))
 
 IMAGE_EXT = {".jpg", ".jpeg", ".png", ".gif", ".webp"}
 VERDICT_RE = re.compile(
@@ -137,15 +140,26 @@ def reviewed_sha(comments: list[str]) -> str | None:
 
 
 def article_dirs(files: list[str], prefix: str) -> list[str]:
+    """Article folders touched by the PR, at any depth under ``prefix``.
+
+    A folder is an article when the PR changes its ``post.md`` or a file in its
+    ``images/``. Week folders such as ``work/2026-12-first-week/`` (README,
+    manifest) are therefore never mistaken for an article, and the prefix does
+    not have to be changed every week.
+    """
     dirs = []
     pre = prefix.rstrip("/") + "/"
     for f in files:
-        if f.startswith(pre):
-            rest = f[len(pre):].split("/")
-            if len(rest) >= 2:
-                d = pre + rest[0]
-                if d not in dirs:
-                    dirs.append(d)
+        if not f.startswith(pre):
+            continue
+        if f.endswith("/post.md"):
+            d = f[: -len("/post.md")]
+        elif "/images/" in f:
+            d = f.split("/images/", 1)[0]
+        else:
+            continue
+        if d + "/" != pre and d not in dirs:
+            dirs.append(d)
     return dirs
 
 
@@ -291,6 +305,9 @@ def run(gh: GitHub, inbox: Path, ledger: Ledger, apply: bool, out=print) -> int:
             art = Article(slug_dir=d, sha=head)
             if ledger.seen(art.zip_name):
                 results.append(f"- {d}: 既に投入済み（{art.zip_name}）")
+                continue
+            if len(ledger.data) + (0 if apply else handed) >= MAX_TOTAL:
+                results.append(f"- {d}: HOLD（累計の上限 {MAX_TOTAL} 本に到達。引き上げはOwner判断）")
                 continue
             try:
                 art = fetch_article(gh, d, head)
