@@ -45,7 +45,11 @@ LABEL_DONE = os.environ.get("P2I_LABEL_DONE", "drafted")
 MAX_PER_RUN = int(os.environ.get("P2I_MAX_PER_RUN", "5"))
 
 IMAGE_EXT = {".jpg", ".jpeg", ".png", ".gif", ".webp"}
-PASS_RE = re.compile(r"^\s*REVIEW:\s*PASS\s+([0-9a-f]{7,40})\b", re.IGNORECASE | re.MULTILINE)
+VERDICT_RE = re.compile(
+    r"^\s*REVIEW:\s*(PASS|REVISE|BLOCKED)\s+([0-9a-f]{7,40})\b", re.IGNORECASE | re.MULTILINE
+)
+PNG_SIG = b"\x89PNG\r\n\x1a\n"
+MIN_IMAGE_BYTES = 1024
 INLINE_IMG_RE = re.compile(r"!\[[^\]]*\]\(([^)\s]+)")
 
 
@@ -96,7 +100,14 @@ class GitHub:
 
     def file_bytes(self, path: str, ref: str) -> bytes:
         item = gh_json(["api", f"repos/{self.repo}/contents/{path}?ref={ref}"])
-        return base64.b64decode(item["content"])
+        data = base64.b64decode(item.get("content") or "")
+        if len(data) != item.get("size", len(data)):
+            # Contents API leaves content empty above 1 MB; the blob API does not.
+            blob = gh_json(["api", f"repos/{self.repo}/git/blobs/{item['sha']}"])
+            data = base64.b64decode(blob["content"])
+        if len(data) != item.get("size", len(data)):
+            raise HandoffError(f"size mismatch for {path}: {len(data)} != {item.get('size')}")
+        return data
 
     def comment(self, number: int, body: str) -> None:
         gh_json(["api", f"repos/{self.repo}/issues/{number}/comments", "-f", f"body={body}"])
@@ -110,13 +121,20 @@ class GitHub:
 
 
 # ---------------------------------------------------------------- core logic
-def reviewed_sha(comments: list[str]) -> str | None:
-    """Return the sha of the latest ``REVIEW: PASS <sha>`` comment, if any."""
+def latest_verdict(comments: list[str]) -> tuple[str, str] | None:
+    """Return (verdict, sha) of the most recent REVIEW line across all comments."""
     found = None
     for body in comments:
-        for m in PASS_RE.finditer(body):
-            found = m.group(1).lower()
+        for m in VERDICT_RE.finditer(body):
+            found = (m.group(1).upper(), m.group(2).lower())
     return found
+
+
+def reviewed_sha(comments: list[str]) -> str | None:
+    """Sha of a PASS that is still the latest verdict. A later REVISE/BLOCKED,
+    for any version, withdraws it."""
+    v = latest_verdict(comments)
+    return v[1] if v and v[0] == "PASS" else None
 
 
 def article_dirs(files: list[str], prefix: str) -> list[str]:
@@ -139,6 +157,22 @@ def fetch_article(gh: GitHub, slug_dir: str, sha: str) -> Article:
         if item.get("type") == "file" and Path(item["name"]).suffix.lower() in IMAGE_EXT:
             art.files[f"images/{item['name']}"] = gh.file_bytes(item["path"], sha)
     return art
+
+
+def check_image(name: str, data: bytes) -> None:
+    """Reject empty, tiny or undecodable images."""
+    if len(data) < MIN_IMAGE_BYTES:
+        raise HandoffError(f"image too small or empty: {name} ({len(data)} bytes)")
+    try:
+        from PIL import Image
+
+        with Image.open(io.BytesIO(data)) as im:
+            im.verify()
+    except ImportError:
+        if name.lower().endswith(".png") and not data.startswith(PNG_SIG):
+            raise HandoffError(f"not a PNG: {name}") from None
+    except Exception as e:  # PIL raises several types for broken files
+        raise HandoffError(f"image cannot be decoded: {name} ({type(e).__name__})") from None
 
 
 def normalize_and_validate(art: Article) -> dict:
@@ -166,6 +200,9 @@ def normalize_and_validate(art: Article) -> dict:
         raise HandoffError(f"inline images missing: {', '.join(missing)}")
     if not inline:
         raise HandoffError("no inline images in body (images are mandatory)")
+    for name, data in art.files.items():
+        if name.startswith("images/"):
+            check_image(name, data)
     fm["status"] = "draft"
     new_text = "---\n" + yaml.safe_dump(fm, allow_unicode=True, sort_keys=False) + "---" + body
     art.files["post.md"] = new_text.encode("utf-8")
@@ -216,10 +253,13 @@ def run(gh: GitHub, inbox: Path, ledger: Ledger, apply: bool, out=print) -> int:
     handed = 0
     for pr in gh.ready_prs(LABEL_READY):
         num, head = pr["number"], pr["head"]["sha"].lower()
-        rsha = reviewed_sha(gh.comments(num))
+        comments = gh.comments(num)
+        rsha = reviewed_sha(comments)
         if not rsha or not head.startswith(rsha):
-            msg = (f"SKIP: PASS が現在の版 {head[:7]} に対するものではありません"
-                   f"（確認済み: {rsha or 'なし'}）。再確認が必要です。")
+            last = latest_verdict(comments)
+            seen = f"{last[0]} {last[1][:7]}" if last else "なし"
+            msg = (f"SKIP: 現在の版 {head[:7]} に有効なPASSがありません"
+                   f"（最新の判定: {seen}）。再確認が必要です。")
             out(f"PR #{num}: {msg}")
             if apply:
                 gh.comment(num, msg)

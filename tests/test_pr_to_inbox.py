@@ -5,6 +5,7 @@ import sqlite3
 import zipfile
 
 import pytest
+from PIL import Image
 
 from scripts import draft_postcheck as pc
 from scripts import pr_to_inbox as p2i
@@ -22,12 +23,25 @@ featured_image: images/hero.png
 """
 
 
+def png_bytes(size=64):
+    import os
+    im = Image.frombytes("RGB", (size, size), os.urandom(size * size * 3))
+    buf = io.BytesIO()
+    im.save(buf, format="PNG")
+    return buf.getvalue()
+
+
+REAL_PNG = png_bytes()
+
+
 class FakeGH:
-    def __init__(self, comments, files=None, post=POST, images=("hero.png", "fig1.png")):
+    def __init__(self, comments, files=None, post=POST, images=("hero.png", "fig1.png"),
+                 image_bytes=None):
         self._comments = comments
         self._files = files or ["content/pilot/test-article/post.md"]
         self._post = post
         self._images = images
+        self._image_bytes = image_bytes
         self.posted = []
         self.labels = []
 
@@ -47,7 +61,7 @@ class FakeGH:
         assert ref == HEAD
         if path.endswith("post.md"):
             return self._post.encode()
-        return b"\x89PNG fake"
+        return self._image_bytes if self._image_bytes is not None else REAL_PNG
 
     def comment(self, number, body):
         self.posted.append(body)
@@ -65,6 +79,30 @@ def run(tmp_path, gh, apply=True):
 def test_reviewed_sha_takes_latest():
     assert p2i.reviewed_sha(["REVIEW: PASS 1111111", "x\nREVIEW: PASS abcdef1"]) == "abcdef1"
     assert p2i.reviewed_sha(["looks good"]) is None
+
+
+def test_later_revise_withdraws_pass():
+    assert p2i.reviewed_sha(["REVIEW: PASS abcdef1", "REVIEW: REVISE abcdef1"]) is None
+    assert p2i.reviewed_sha(["REVIEW: PASS abcdef1", "REVIEW: BLOCKED 1234567"]) is None
+    # a newer PASS after the revision counts again
+    assert p2i.reviewed_sha(["REVIEW: PASS 1111111", "REVIEW: REVISE 1111111",
+                             "REVIEW: PASS abcdef1"]) == "abcdef1"
+
+
+def test_withdrawn_pass_is_not_used(tmp_path):
+    gh = FakeGH(["REVIEW: PASS abcdef1", "REVIEW: REVISE abcdef1"])
+    n, _ = run(tmp_path, gh)
+    assert n == 0
+    assert "REVISE abcdef1" in gh.posted[0]
+
+
+@pytest.mark.parametrize("data,reason", [(b"", "too small or empty"),
+                                         (b"\x89PNG" + b"0" * 2000, "cannot be decoded")])
+def test_empty_or_broken_images_fail(tmp_path, data, reason):
+    gh = FakeGH(["REVIEW: PASS abcdef1"], image_bytes=data)
+    n, _ = run(tmp_path, gh)
+    assert n == 0
+    assert reason in gh.posted[0]
 
 
 def test_happy_path_queues_zip_forces_draft_and_swaps_label(tmp_path):
