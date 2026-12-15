@@ -178,7 +178,7 @@ def test_postcheck_waits_until_job_has_post_id(tmp_path, monkeypatch):
     conn.close()
     ledger = p2i.Ledger(tmp_path / "l.json")
     ledger.add("a-abcdef1.zip", {"inline_images": 1}, 7)
-    lines = pc.run(ledger, db, {}, None, True, None, out=lambda *_: None)
+    lines = pc.run(ledger, db, {}, None, True, out=lambda *_: None)
     assert "待機" in lines[0]
 
     conn = sqlite3.connect(db)
@@ -187,12 +187,12 @@ def test_postcheck_waits_until_job_has_post_id(tmp_path, monkeypatch):
     conn.close()
     monkeypatch.setattr(pc, "fetch_post", lambda *a: {
         "status": "draft", "featured_media": 9, "content": {"raw": "<img><img>"}})
-    lines = pc.run(ledger, db, {"base_url": "u", "user": "x", "password": "y"}, None, True, None,
+    lines = pc.run(ledger, db, {"base_url": "u", "user": "x", "password": "y"}, None, True,
                    out=lambda *_: None)
     assert "PASS" in lines[0]
     assert ledger.data["a-abcdef1.zip"]["postcheck"]["post_id"] == 390
     # checked entries are not checked again
-    assert pc.run(ledger, db, {}, None, True, None, out=lambda *_: None) == []
+    assert pc.run(ledger, db, {}, None, True, out=lambda *_: None) == []
 
 
 # --- check_image: fail closed (GPT 12/14 reproduction: no-Pillow fallback let junk through) ---
@@ -277,3 +277,86 @@ def test_total_cap_in_dry_run(tmp_path, monkeypatch):
     n = p2i.run(gh, tmp_path / "inbox", p2i.Ledger(tmp_path / "l.json"), False, out=lines.append)
     assert n == 1
     assert "累計の上限 1 本" in lines[-1]
+
+
+# --- one lock + one log for both steps (GPT 12/15 review of the cron line) ---
+
+import os as _os
+from pathlib import Path
+import subprocess as _sp
+
+ROOT = Path(__file__).resolve().parent.parent
+WRAPPER = ROOT / "scripts" / "run_handoff.sh"
+
+
+def test_apply_refused_without_wrapper(monkeypatch):
+    monkeypatch.delenv(p2i.LOCK_ENV, raising=False)
+    with pytest.raises(SystemExit) as e:
+        p2i.main(["--apply"])
+    assert "run_handoff.sh" in str(e.value)
+    with pytest.raises(SystemExit):
+        pc.main(["--apply"])
+
+
+def _fake_python(tmp_path, fail_first=False):
+    fake = tmp_path / "fakepy"
+    fake.write_text(
+        "#!/usr/bin/env bash\n"
+        'echo "out $2 $3 lock=$P2I_LOCK_HELD"\n'
+        'echo "err $2" >&2\n'
+        + ('[ "$2" = scripts.pr_to_inbox ] && exit 3\n' if fail_first else "")
+        + "exit 0\n"
+    )
+    fake.chmod(0o755)
+    return fake
+
+
+def _run_wrapper(tmp_path, *args, fail_first=False):
+    env = {**_os.environ, "P2I_PYTHON": str(_fake_python(tmp_path, fail_first)),
+           "P2I_LOCK": str(tmp_path / "l.lock"), "P2I_LOG": str(tmp_path / "log" / "h.log")}
+    env.pop("P2I_LOCK_HELD", None)
+    r = _sp.run(["bash", str(WRAPPER), *args], env=env, capture_output=True, text=True)
+    return r, (tmp_path / "log" / "h.log")
+
+
+def test_wrapper_logs_both_steps_stdout_and_stderr(tmp_path):
+    r, log = _run_wrapper(tmp_path, "--apply")
+    assert r.returncode == 0 and r.stdout == "" and r.stderr == ""
+    text = log.read_text()
+    for s in ("start mode=--apply", "out scripts.pr_to_inbox --apply lock=1",
+              "err scripts.pr_to_inbox", "out scripts.draft_postcheck --apply lock=1",
+              "err scripts.draft_postcheck", "end pr_to_inbox=0 draft_postcheck=0"):
+        assert s in text
+
+
+def test_wrapper_dry_run_by_default_and_rejects_unknown_args(tmp_path):
+    r, log = _run_wrapper(tmp_path)
+    assert r.returncode == 0
+    assert "start mode=dry-run" in log.read_text()
+    assert "--apply" not in log.read_text()
+    r, _ = _run_wrapper(tmp_path, "--force")
+    assert r.returncode == 2
+
+
+def test_wrapper_runs_postcheck_after_failed_handoff_and_fails(tmp_path):
+    r, log = _run_wrapper(tmp_path, fail_first=True)
+    assert r.returncode != 0
+    assert "end pr_to_inbox=3 draft_postcheck=0" in log.read_text()
+
+
+def test_wrapper_skips_when_lock_is_held(tmp_path):
+    lock = tmp_path / "l.lock"
+    holder = _sp.Popen(["flock", str(lock), "sleep", "5"])
+    try:
+        import time
+        for _ in range(50):
+            if _sp.run(["flock", "-n", str(lock), "true"]).returncode != 0:
+                break
+            time.sleep(0.05)
+        r, log = _run_wrapper(tmp_path, "--apply")
+        assert r.returncode == 75
+        text = log.read_text()
+        assert "skip: locked" in text and "out scripts" not in text
+    finally:
+        holder.kill()
+        holder.wait()

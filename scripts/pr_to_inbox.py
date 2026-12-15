@@ -55,6 +55,22 @@ MIN_IMAGE_BYTES = 1024
 INLINE_IMG_RE = re.compile(r"!\[[^\]]*\]\(([^)\s]+)")
 
 
+LOCK_ENV = "P2I_LOCK_HELD"
+
+
+def require_lock() -> None:
+    """Refuse --apply unless started by scripts/run_handoff.sh.
+
+    The wrapper holds one flock over both steps (pr_to_inbox, draft_postcheck)
+    so cron and manual runs never update the ledger at the same time.
+    """
+    if os.environ.get(LOCK_ENV) != "1":
+        raise SystemExit(
+            "--apply must run through scripts/run_handoff.sh (shared lock + log); "
+            "dry runs can be started directly"
+        )
+
+
 class HandoffError(Exception):
     """Article cannot be handed off as it is."""
 
@@ -335,6 +351,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--ledger", default=os.environ.get("P2I_LEDGER", "var/pr_to_inbox.json"))
     ap.add_argument("--apply", action="store_true", help="write ZIPs/comments/labels")
     args = ap.parse_args(argv)
+    if args.apply:
+        require_lock()
     n = run(GitHub(SOURCE_REPO), Path(args.inbox), Ledger(Path(args.ledger)), args.apply)
     print(f"handed_off={n} apply={args.apply}")
     return 0

@@ -6,15 +6,16 @@ For every ZIP in the pr_to_inbox ledger that is not yet checked:
     the pipeline already uses)
   - accept only if: status == draft, featured_media is set, and the body holds
     at least as many <img> tags as the article's inline images
-  - comment the result on the source PR; send one Slack message per run if
-    anything was checked
+  - comment the result on the source PR (PR comments only; no Slack message,
+    per Owner decision 2026-12-15)
 
 The pipeline only warns when the featured image upload fails (publisher.py),
 so this check is what makes "images are mandatory" hold after posting.
 
 Read-only towards WordPress. Default is a dry run; ``--apply`` writes the PR
-comments, the ledger update and the Slack message. Run from the pipeline
-directory with its venv so ``app.config`` loads the existing .env.
+comments and the ledger update, and is only accepted through
+``scripts/run_handoff.sh`` (one lock, one log for both steps). Run from the
+pipeline directory with its venv so ``app.config`` loads the existing .env.
 """
 
 from __future__ import annotations
@@ -30,7 +31,7 @@ import requests
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from scripts.pr_to_inbox import SOURCE_REPO, GitHub, Ledger  # noqa: E402
+from scripts.pr_to_inbox import SOURCE_REPO, GitHub, Ledger, require_lock  # noqa: E402
 
 IMG_RE = re.compile(r"<img\b", re.IGNORECASE)
 
@@ -74,7 +75,7 @@ def fetch_post(base_url: str, user: str, password: str, post_id: int) -> dict:
 
 
 def run(ledger: Ledger, db_path: Path, wp: dict, gh: GitHub | None, apply: bool,
-        slack_url: str | None, out=print) -> list[str]:
+        out=print) -> list[str]:
     lines = []
     for zip_name, entry in ledger.data.items():
         if entry.get("postcheck"):
@@ -100,10 +101,6 @@ def run(ledger: Ledger, db_path: Path, wp: dict, gh: GitHub | None, apply: bool,
                 gh.comment(entry["pr"], f"draft_postcheck\n{line}")
     for line in lines:
         out(line)
-    checked = [ln for ln in lines if "→" in ln]
-    if apply and slack_url and checked:
-        requests.post(slack_url, json={"text": "下書き投入の事後確認\n" + "\n".join(checked)},
-                      timeout=15)
     return lines
 
 
@@ -112,12 +109,13 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--ledger", default=os.environ.get("P2I_LEDGER", "var/pr_to_inbox.json"))
     ap.add_argument("--apply", action="store_true")
     args = ap.parse_args(argv)
+    if args.apply:
+        require_lock()
     from app.config import settings  # loads the pipeline's existing .env
 
     wp = {"base_url": settings.wp_base_url, "user": settings.wp_user,
           "password": settings.wp_app_password}
-    run(Ledger(Path(args.ledger)), Path(settings.db_path), wp, GitHub(SOURCE_REPO),
-        args.apply, settings.slack_webhook_url)
+    run(Ledger(Path(args.ledger)), Path(settings.db_path), wp, GitHub(SOURCE_REPO), args.apply)
     return 0
 
 
