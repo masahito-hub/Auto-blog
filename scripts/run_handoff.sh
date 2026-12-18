@@ -25,6 +25,9 @@ set -uo pipefail
 cd "$(dirname "$0")/.." || exit 1
 
 APPLY=""
+if [ "$#" -gt 1 ]; then
+  echo "usage: $0 [--apply]  (got $# arguments)" >&2; exit 2
+fi
 case "${1:-}" in
   "") ;;
   --apply) APPLY="--apply" ;;

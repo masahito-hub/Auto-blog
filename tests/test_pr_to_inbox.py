@@ -338,6 +338,14 @@ def test_wrapper_dry_run_by_default_and_rejects_unknown_args(tmp_path):
     assert r.returncode == 2
 
 
+def test_wrapper_rejects_extra_args_and_runs_nothing(tmp_path):
+    for args in (("--apply", "--unexpected"), ("--apply", "--apply"), ("", "--apply")):
+        r, log = _run_wrapper(tmp_path, *args)
+        assert r.returncode == 2, args
+        assert "usage" in r.stderr
+        assert not log.exists() or "start mode" not in log.read_text()
+
+
 def test_wrapper_runs_postcheck_after_failed_handoff_and_fails(tmp_path):
     r, log = _run_wrapper(tmp_path, fail_first=True)
     assert r.returncode != 0
