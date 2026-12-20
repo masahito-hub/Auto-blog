@@ -304,6 +304,14 @@ class Ledger:
     def seen(self, zip_name: str) -> bool:
         return zip_name in self.data
 
+    def handed_off(self) -> int:
+        """Number of new drafts created so far (ZIP entries only).
+
+        draft_update records in-place updates under ``<slug>-<sha7>.update``;
+        those reuse an existing draft and must not use up the MAX_TOTAL budget.
+        """
+        return sum(1 for k in self.data if k.endswith(".zip"))
+
     def add(self, zip_name: str, manifest: dict, pr: int) -> None:
         self.data[zip_name] = {**manifest, "pr": pr}
         tmp = self.path.with_suffix(".tmp")
@@ -335,7 +343,7 @@ def run(gh: GitHub, inbox: Path, ledger: Ledger, apply: bool, out=print) -> int:
             if ledger.seen(art.zip_name):
                 results.append(f"- {d}: 既に投入済み（{art.zip_name}）")
                 continue
-            if len(ledger.data) + (0 if apply else handed) >= MAX_TOTAL:
+            if ledger.handed_off() + (0 if apply else handed) >= MAX_TOTAL:
                 results.append(f"- {d}: HOLD（累計の上限 {MAX_TOTAL} 本に到達。引き上げはOwner判断）")
                 continue
             try:

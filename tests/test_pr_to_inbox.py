@@ -279,6 +279,23 @@ def test_total_cap_in_dry_run(tmp_path, monkeypatch):
     assert "累計の上限 1 本" in lines[-1]
 
 
+
+def test_update_records_do_not_use_the_total_cap(tmp_path, monkeypatch):
+    """draft_update writes <slug>-<sha7>.update entries; only new drafts count."""
+    import json as _json
+    monkeypatch.setattr(p2i, "MAX_TOTAL", 2)
+    lp = tmp_path / "l.json"
+    lp.write_text(_json.dumps({
+        "old-1111111.zip": {"slug": "old", "pr": 1, "postcheck": {"post_id": 426}},
+        "old-2222222.update": {"slug": "old", "pr": 1, "postcheck": {"post_id": 426}},
+    }))
+    gh = FakeGH(["REVIEW: PASS abcdef1"])
+    lines = []
+    n = p2i.run(gh, tmp_path / "inbox", p2i.Ledger(lp), False, out=lines.append)
+    assert n == 1
+    assert "QUEUED" in lines[-1]
+    assert p2i.Ledger(lp).handed_off() == 1
+
 # --- one lock + one log for both steps (GPT 12/15 review of the cron line) ---
 
 import os as _os
