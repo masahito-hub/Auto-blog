@@ -108,6 +108,8 @@ def test_updates_same_post_id_keeps_images_and_draft(ledger):
     assert wp.sent["title"] == "新しいタイトル"
     assert gh.labels == [("ready-to-update", "drafted")]
     assert f"test-article-{NEW[:7]}.update" in ledger.data
+    backups = list((ledger.path.parent / "draft_update_backup").glob("426-*.json"))
+    assert len(backups) == 1 and "old" in backups[0].read_text()
 
 
 def test_dry_run_sends_nothing(ledger):
@@ -115,6 +117,7 @@ def test_dry_run_sends_nothing(ledger):
     lines = du.run(gh, wp, ledger, apply=False, out=lambda *_: None)
     assert "UPDATE予定" in lines[0]
     assert wp.sent is None and gh.posted == [] and gh.labels == []
+    assert not (ledger.path.parent / "draft_update_backup").exists()
 
 
 def test_refuses_without_valid_pass(ledger):

@@ -25,10 +25,12 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import json
 import os
 import re
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 import requests
@@ -124,6 +126,18 @@ def build_payload(art_files: dict[str, bytes], current_raw: str) -> tuple[dict, 
     return payload, len(refs)
 
 
+def backup(ledger: Ledger, post_id: int, post: dict) -> Path:
+    """Keep the draft as it was before the update (restore by sending it back,
+    or from WordPress' own revisions)."""
+    d = ledger.path.parent / "draft_update_backup"
+    d.mkdir(parents=True, exist_ok=True)
+    f = d / f"{post_id}-{time.strftime('%Y%m%dT%H%M%S')}.json"
+    keep = {k: post.get(k) for k in ("id", "status", "title", "content", "excerpt",
+                                     "featured_media", "categories", "modified")}
+    f.write_text(json.dumps(keep, ensure_ascii=False, indent=2))
+    return f
+
+
 def run(gh: GitHub, wp: WordPress | None, ledger: Ledger, apply: bool, out=print) -> list[str]:
     lines = []
     for pr in gh.ready_prs(LABEL_UPDATE):
@@ -164,6 +178,7 @@ def run(gh: GitHub, wp: WordPress | None, ledger: Ledger, apply: bool, out=print
                 if not apply:
                     results.append(f"- {d}: UPDATE予定 下書きID {post_id}（{prev_e['sha'][:7]} → {head[:7]}、画像は既存を再利用 {n_inline}点）")
                     continue
+                saved = backup(ledger, post_id, cur)
                 wp.update(post_id, payload)
                 after = wp.get(post_id)
                 problems = evaluate(after, n_inline)
@@ -171,7 +186,7 @@ def run(gh: GitHub, wp: WordPress | None, ledger: Ledger, apply: bool, out=print
                 key = f"{Path(d).name}-{head[:7]}.update"
                 ledger.add(key, {**manifest, "updated_from": prev_key,
                                  "postcheck": {"post_id": post_id, "verdict": verdict}}, num)
-                results.append(f"- {d}: UPDATED 下書きID {post_id}（{prev_e['sha'][:7]} → {head[:7]}）→ 事後確認 {verdict}")
+                results.append(f"- {d}: UPDATED 下書きID {post_id}（{prev_e['sha'][:7]} → {head[:7]}）→ 事後確認 {verdict}（更新前の控え: {saved.name}）")
             except (HandoffError, UpdateError, KeyError, requests.RequestException) as e:
                 results.append(f"- {d}: FAIL {e}")
         body = f"draft_update（版 {head[:7]}）\n" + ("\n".join(results) or "- 対象の記事フォルダなし")
