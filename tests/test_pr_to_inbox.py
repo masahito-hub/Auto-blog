@@ -282,8 +282,8 @@ def test_total_cap_in_dry_run(tmp_path, monkeypatch):
 # --- one lock + one log for both steps (GPT 12/15 review of the cron line) ---
 
 import os as _os
-from pathlib import Path
 import subprocess as _sp
+from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 WRAPPER = ROOT / "scripts" / "run_handoff.sh"
@@ -368,3 +368,12 @@ def test_wrapper_skips_when_lock_is_held(tmp_path):
     finally:
         holder.kill()
         holder.wait()
+
+
+def test_write_atomic_stages_outside_inbox(tmp_path):
+    inbox = tmp_path / "var" / "inbox"
+    out = p2i.write_atomic(inbox, "a-1234567.zip", b"x" * 10)
+    assert out == inbox / "a-1234567.zip" and out.read_bytes() == b"x" * 10
+    assert sorted(p.name for p in inbox.iterdir()) == ["a-1234567.zip"]
+    staging = tmp_path / "var" / "pr_to_inbox_staging"
+    assert staging.is_dir() and list(staging.iterdir()) == []

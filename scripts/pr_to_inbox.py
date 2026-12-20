@@ -273,9 +273,22 @@ def build_zip(art: Article) -> bytes:
 
 
 def write_atomic(inbox: Path, name: str, data: bytes) -> Path:
+    """Write the ZIP outside the inbox, then rename it in.
+
+    The pipeline watcher (app/watcher.py) only handles on_created/on_modified
+    and rejects a ZIP that is empty when it is first seen. A rename inside the
+    inbox is a "moved" event and is ignored; writing in place is seen at size 0.
+    Renaming in from a sibling directory that is not watched arrives as a single
+    IN_MOVED_TO, which watchdog reports as a created file at its full size.
+    """
     inbox.mkdir(parents=True, exist_ok=True)
-    tmp = inbox / f".{name}.part"
-    tmp.write_bytes(data)
+    staging = inbox.parent / "pr_to_inbox_staging"
+    staging.mkdir(parents=True, exist_ok=True)
+    tmp = staging / f"{name}.part"
+    with open(tmp, "wb") as f:
+        f.write(data)
+        f.flush()
+        os.fsync(f.fileno())
     final = inbox / name
     os.replace(tmp, final)
     return final
