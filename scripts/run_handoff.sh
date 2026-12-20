@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# One entry point for the PR -> inbox handoff and the draft post-check.
+# One entry point for the PR -> inbox handoff, the draft post-check and the
+# in-place update of an existing draft (draft_update).
 #
 #   scripts/run_handoff.sh            # dry run of both steps
 #   scripts/run_handoff.sh --apply    # write (ZIPs, ledger, PR comments, labels)
@@ -56,6 +57,8 @@ echo "$(ts) start mode=${APPLY:-dry-run} pid=$$"
 rc1=$?
 "$PY" -m scripts.draft_postcheck $APPLY
 rc2=$?
-echo "$(ts) end pr_to_inbox=$rc1 draft_postcheck=$rc2"
+"$PY" -m scripts.draft_update $APPLY
+rc3=$?
+echo "$(ts) end pr_to_inbox=$rc1 draft_postcheck=$rc2 draft_update=$rc3"
 
-[ "$rc1" -eq 0 ] && [ "$rc2" -eq 0 ]
+[ "$rc1" -eq 0 ] && [ "$rc2" -eq 0 ] && [ "$rc3" -eq 0 ]

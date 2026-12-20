@@ -325,7 +325,8 @@ def test_wrapper_logs_both_steps_stdout_and_stderr(tmp_path):
     text = log.read_text()
     for s in ("start mode=--apply", "out scripts.pr_to_inbox --apply lock=1",
               "err scripts.pr_to_inbox", "out scripts.draft_postcheck --apply lock=1",
-              "err scripts.draft_postcheck", "end pr_to_inbox=0 draft_postcheck=0"):
+              "err scripts.draft_postcheck", "out scripts.draft_update --apply lock=1",
+              "end pr_to_inbox=0 draft_postcheck=0 draft_update=0"):
         assert s in text
 
 
@@ -349,7 +350,7 @@ def test_wrapper_rejects_extra_args_and_runs_nothing(tmp_path):
 def test_wrapper_runs_postcheck_after_failed_handoff_and_fails(tmp_path):
     r, log = _run_wrapper(tmp_path, fail_first=True)
     assert r.returncode != 0
-    assert "end pr_to_inbox=3 draft_postcheck=0" in log.read_text()
+    assert "end pr_to_inbox=3 draft_postcheck=0 draft_update=0" in log.read_text()
 
 
 def test_wrapper_skips_when_lock_is_held(tmp_path):
