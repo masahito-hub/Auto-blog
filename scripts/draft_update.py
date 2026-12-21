@@ -126,6 +126,47 @@ def build_payload(art_files: dict[str, bytes], current_raw: str) -> tuple[dict, 
     return payload, len(refs)
 
 
+FIELDS = ("title", "content", "excerpt")  # exactly what draft_update overwrites
+
+
+def _raw(post: dict, field: str) -> str | None:
+    """The stored (edit-context) text of a field, or None when it is missing."""
+    v = post.get(field)
+    if isinstance(v, dict):
+        v = v.get("raw")
+    return v.strip() if isinstance(v, str) else None
+
+
+def fields_known(cur: dict) -> bool:
+    return all(_raw(cur, f) is not None for f in FIELDS)
+
+
+def same_fields(cur: dict, payload: dict) -> bool:
+    """Every field we would overwrite equals ``payload`` (missing => not equal)."""
+    return all(_raw(cur, f) is not None and _raw(cur, f) == (payload.get(f) or "").strip()
+               for f in FIELDS)
+
+
+def already_applied(cur: dict, payload: dict) -> bool:
+    """The draft already holds exactly what we are about to send."""
+    return same_fields(cur, payload)
+
+
+def base_unchanged(cur: dict, prev_e: dict, old_payload: dict | None) -> bool:
+    """Nothing touched the draft since our last recorded handoff.
+
+    Either WordPress' ``modified`` still equals the value we recorded, or the
+    draft still holds the previous version in every field we would overwrite
+    (title, content, excerpt). When neither can be shown we do not overwrite
+    (fail closed). GET and POST are not atomic, so this narrows the window but
+    cannot rule out an edit made between them.
+    """
+    recorded = (prev_e.get("postcheck") or {}).get("modified")
+    if recorded and cur.get("modified") == recorded:
+        return True
+    return old_payload is not None and same_fields(cur, old_payload)
+
+
 def backup(ledger: Ledger, post_id: int, post: dict) -> Path:
     """Keep the draft as it was before the update (restore by sending it back,
     or from WordPress' own revisions)."""
@@ -159,6 +200,9 @@ def run(gh: GitHub, wp: WordPress | None, ledger: Ledger, apply: bool, out=print
                     raise UpdateError("投入済みの版が台帳にない（新規の投入は ready-to-draft で行う）")
                 prev_key, prev_e = prev
                 if prev_e.get("sha") == head:
+                    pv = (prev_e.get("postcheck") or {}).get("verdict", "")
+                    if not pv.startswith("PASS"):
+                        raise UpdateError(f"同じ版（{head[:7]}）の前回の事後確認が {pv or '未記録'}（完了扱いにしない。現物を確認して担当判断）")
                     results.append(f"- {d}: 既に同じ版（{head[:7]}）")
                     continue
                 post_id = prev_e["postcheck"]["post_id"]
@@ -175,6 +219,29 @@ def run(gh: GitHub, wp: WordPress | None, ledger: Ledger, apply: bool, out=print
                     raise UpdateError(f"下書きID {post_id} は status={cur.get('status')}（下書き以外は更新しない）")
                 raw = (cur.get("content") or {}).get("raw", "")
                 payload, n_inline = build_payload(art.files, raw)
+                key = f"{Path(d).name}-{head[:7]}.update"
+                if not fields_known(cur):
+                    raise UpdateError(f"下書きID {post_id} の題名・本文・抜粋の原文を取得できない（状態不明のため更新しない）")
+                if already_applied(cur, payload):
+                    # e.g. the previous run timed out after WordPress had saved it
+                    problems = evaluate(cur, n_inline)
+                    verdict = "PASS" if not problems else "FAIL " + "／".join(problems)
+                    if not apply:
+                        results.append(f"- {d}: 反映済み 下書きID {post_id}（{head[:7]}、--apply で記録のみ・再送なし）→ 現物 {verdict}")
+                        continue
+                    ledger.add(key, {**manifest, "updated_from": prev_key, "recovered": True,
+                                     "postcheck": {"post_id": post_id, "verdict": verdict,
+                                                   "modified": cur.get("modified")}}, num)
+                    results.append(f"- {d}: UPDATED 反映済みを記録（再送なし）下書きID {post_id}（{prev_e['sha'][:7]} → {head[:7]}）→ 事後確認 {verdict}")
+                    continue
+                try:
+                    old_payload, _ = build_payload(old.files, raw)
+                except UpdateError:
+                    old_payload = None
+                if not base_unchanged(cur, prev_e, old_payload):
+                    raise UpdateError(
+                        f"下書きID {post_id} は前回の投入（{prev_e['sha'][:7]}）の後に変更されているか、"
+                        f"前提を確かめられない（modified={cur.get('modified')}）。上書きしない：現物を照合して担当判断")
                 if not apply:
                     results.append(f"- {d}: UPDATE予定 下書きID {post_id}（{prev_e['sha'][:7]} → {head[:7]}、画像は既存を再利用 {n_inline}点）")
                     continue
@@ -183,9 +250,9 @@ def run(gh: GitHub, wp: WordPress | None, ledger: Ledger, apply: bool, out=print
                 after = wp.get(post_id)
                 problems = evaluate(after, n_inline)
                 verdict = "PASS" if not problems else "FAIL " + "／".join(problems)
-                key = f"{Path(d).name}-{head[:7]}.update"
                 ledger.add(key, {**manifest, "updated_from": prev_key,
-                                 "postcheck": {"post_id": post_id, "verdict": verdict}}, num)
+                                 "postcheck": {"post_id": post_id, "verdict": verdict,
+                                               "modified": after.get("modified")}}, num)
                 results.append(f"- {d}: UPDATED 下書きID {post_id}（{prev_e['sha'][:7]} → {head[:7]}）→ 事後確認 {verdict}（更新前の控え: {saved.name}）")
             except (HandoffError, UpdateError, KeyError, requests.RequestException) as e:
                 results.append(f"- {d}: FAIL {e}")

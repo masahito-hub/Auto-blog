@@ -67,7 +67,8 @@ class GH:
 
 class WP:
     def __init__(self, status="draft"):
-        self.post = {"status": status, "featured_media": 424,
+        self.post = {"status": status, "featured_media": 424, "modified": "2026-12-20T10:00:00",
+                     "title": {"raw": "古いタイトル"}, "excerpt": {"raw": "古い説明"},
                      "content": {"raw": '<p>old</p><img src="https://x/wp-content/uploads/label-check.png">'}}
         self.sent = None
 
@@ -77,7 +78,8 @@ class WP:
 
     def update(self, pid, payload):
         self.sent = payload
-        self.post = {**self.post, "status": payload["status"],
+        self.post = {**self.post, "status": payload["status"], "modified": "2026-12-21T10:00:00",
+                     "title": {"raw": payload["title"]}, "excerpt": {"raw": payload["excerpt"]},
                      "content": {"raw": payload["content"]}}
         return self.post
 
@@ -87,7 +89,8 @@ def ledger(tmp_path):
     lg = p2i.Ledger(tmp_path / "l.json")
     lg.add(f"test-article-{OLD[:7]}.zip",
            {"slug": "test-article", "sha": OLD, "inline_images": 1,
-            "postcheck": {"post_id": 426, "verdict": "PASS"}}, 102)
+            "postcheck": {"post_id": 426, "verdict": "PASS",
+                          "modified": "2026-12-20T10:00:00"}}, 102)
     return lg
 
 
@@ -108,6 +111,7 @@ def test_updates_same_post_id_keeps_images_and_draft(ledger):
     assert wp.sent["title"] == "新しいタイトル"
     assert gh.labels == [("ready-to-update", "drafted")]
     assert f"test-article-{NEW[:7]}.update" in ledger.data
+    assert ledger.data[f"test-article-{NEW[:7]}.update"]["postcheck"]["modified"] == "2026-12-21T10:00:00"
     backups = list((ledger.path.parent / "draft_update_backup").glob("426-*.json"))
     assert len(backups) == 1 and "old" in backups[0].read_text()
 
