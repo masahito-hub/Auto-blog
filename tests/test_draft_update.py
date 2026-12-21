@@ -68,6 +68,7 @@ class GH:
 class WP:
     def __init__(self, status="draft"):
         self.post = {"status": status, "featured_media": 424, "modified": "2026-12-20T10:00:00",
+                     "title": {"raw": "古いタイトル"}, "excerpt": {"raw": "古い説明"},
                      "content": {"raw": '<p>old</p><img src="https://x/wp-content/uploads/label-check.png">'}}
         self.sent = None
 
@@ -78,6 +79,7 @@ class WP:
     def update(self, pid, payload):
         self.sent = payload
         self.post = {**self.post, "status": payload["status"], "modified": "2026-12-21T10:00:00",
+                     "title": {"raw": payload["title"]}, "excerpt": {"raw": payload["excerpt"]},
                      "content": {"raw": payload["content"]}}
         return self.post
 

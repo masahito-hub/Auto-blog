@@ -126,35 +126,45 @@ def build_payload(art_files: dict[str, bytes], current_raw: str) -> tuple[dict, 
     return payload, len(refs)
 
 
-def _raw(post: dict, field: str) -> str:
+FIELDS = ("title", "content", "excerpt")  # exactly what draft_update overwrites
+
+
+def _raw(post: dict, field: str) -> str | None:
+    """The stored (edit-context) text of a field, or None when it is missing."""
     v = post.get(field)
     if isinstance(v, dict):
-        v = v.get("raw", v.get("rendered", ""))
-    return (v or "").strip()
+        v = v.get("raw")
+    return v.strip() if isinstance(v, str) else None
+
+
+def fields_known(cur: dict) -> bool:
+    return all(_raw(cur, f) is not None for f in FIELDS)
+
+
+def same_fields(cur: dict, payload: dict) -> bool:
+    """Every field we would overwrite equals ``payload`` (missing => not equal)."""
+    return all(_raw(cur, f) is not None and _raw(cur, f) == (payload.get(f) or "").strip()
+               for f in FIELDS)
 
 
 def already_applied(cur: dict, payload: dict) -> bool:
     """The draft already holds exactly what we are about to send."""
-    for f in ("content", "title", "excerpt"):
-        if f == "content" or cur.get(f) is not None:
-            if _raw(cur, f) != (payload.get(f) or "").strip():
-                return False
-    return True
+    return same_fields(cur, payload)
 
 
 def base_unchanged(cur: dict, prev_e: dict, old_payload: dict | None) -> bool:
     """Nothing touched the draft since our last recorded handoff.
 
     Either WordPress' ``modified`` still equals the value we recorded, or the
-    draft still holds the previous version's content exactly. When neither can
-    be shown we do not overwrite (fail closed).
+    draft still holds the previous version in every field we would overwrite
+    (title, content, excerpt). When neither can be shown we do not overwrite
+    (fail closed). GET and POST are not atomic, so this narrows the window but
+    cannot rule out an edit made between them.
     """
     recorded = (prev_e.get("postcheck") or {}).get("modified")
     if recorded and cur.get("modified") == recorded:
         return True
-    if old_payload is not None and _raw(cur, "content") == old_payload["content"].strip():
-        return True
-    return False
+    return old_payload is not None and same_fields(cur, old_payload)
 
 
 def backup(ledger: Ledger, post_id: int, post: dict) -> Path:
@@ -210,6 +220,8 @@ def run(gh: GitHub, wp: WordPress | None, ledger: Ledger, apply: bool, out=print
                 raw = (cur.get("content") or {}).get("raw", "")
                 payload, n_inline = build_payload(art.files, raw)
                 key = f"{Path(d).name}-{head[:7]}.update"
+                if not fields_known(cur):
+                    raise UpdateError(f"下書きID {post_id} の題名・本文・抜粋の原文を取得できない（状態不明のため更新しない）")
                 if already_applied(cur, payload):
                     # e.g. the previous run timed out after WordPress had saved it
                     problems = evaluate(cur, n_inline)
