@@ -95,7 +95,8 @@ def run(ledger: Ledger, db_path: Path, wp: dict, gh: GitHub | None, apply: bool,
         line = f"- {zip_name}: 下書きID {job['wp_post_id']} → {verdict}"
         lines.append(line)
         if apply:
-            entry["postcheck"] = {"post_id": job["wp_post_id"], "verdict": verdict}
+            entry["postcheck"] = {"post_id": job["wp_post_id"], "verdict": verdict,
+                                  "modified": post.get("modified")}
             ledger.add(zip_name, {k: v for k, v in entry.items() if k != "pr"}, entry["pr"])
             if gh:
                 gh.comment(entry["pr"], f"draft_postcheck\n{line}")
