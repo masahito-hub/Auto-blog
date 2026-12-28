@@ -153,3 +153,34 @@ def test_apply_needs_wrapper(monkeypatch):
     monkeypatch.delenv(p2i.LOCK_ENV, raising=False)
     with pytest.raises(SystemExit):
         du.main(["--apply"])
+
+
+CARD = ('<div class="easyLink-box"><a href="//af.moshimo.com/x"><img src="//thumbnail.image.rakuten.co.jp/p.jpg" alt="商品"></a></div>\n'
+        '<img src="//i.moshimo.com/af/i/impression?x=1" width="1" height="1" alt="">\n')
+
+
+def test_affiliate_card_images_are_not_counted(ledger, monkeypatch):
+    """A draft that already holds a product card (external <img> and a 1x1 pixel)
+    can still be updated: only /wp-content/uploads/ images are matched."""
+    post = POST + "\n" + CARD
+    gh, wp = GH([f"REVIEW: PASS {NEW[:7]}"]), WP()
+    monkeypatch.setattr(gh, "file_bytes",
+                        lambda path, ref: post.encode() if path.endswith("post.md")
+                        else gh.imgs[ref][path.rsplit("/", 1)[1]])
+    wp.post["content"]["raw"] = (wp.post["content"]["raw"] + CARD)
+    lines = du.run(gh, wp, ledger, apply=True, out=lambda *_: None)
+    assert "UPDATED 下書きID 426" in lines[0], lines
+    sent = wp.sent["content"]
+    assert "https://x/wp-content/uploads/label-check.png" in sent
+    assert "//thumbnail.image.rakuten.co.jp/p.jpg" in sent
+    assert "//i.moshimo.com/af/i/impression?x=1" in sent
+    assert sent.count("<img") == 3
+
+
+def test_build_payload_ignores_external_images_in_draft():
+    files = {"post.md": (POST + "\n" + CARD).encode(), "images/hero.png": png(1),
+             "images/fig1.png": png(2)}
+    raw = '<img src="https://x/wp-content/uploads/fig1.png">' + CARD
+    payload, n = du.build_payload(files, raw)
+    assert n == 1
+    assert "https://x/wp-content/uploads/fig1.png" in payload["content"]

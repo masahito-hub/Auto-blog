@@ -56,6 +56,9 @@ LABEL_UPDATE = os.environ.get("P2I_LABEL_UPDATE", "ready-to-update")
 LABEL_DONE = os.environ.get("P2I_LABEL_DONE", "drafted")
 IMG_SRC_RE = re.compile(r"<img\b[^>]*\bsrc=[\"']([^\"']+)[\"']", re.IGNORECASE)
 MD_IMG_RE = re.compile(r"!\[([^\]]*)\]\((images/[^)\s]+)\)")
+# Only images uploaded to this WordPress are article images. Affiliate cards
+# (product thumbnails, 1x1 tracking pixels) also use <img>, from other hosts.
+UPLOADS_PATH = "/wp-content/uploads/"
 
 
 class UpdateError(Exception):
@@ -109,6 +112,8 @@ def build_payload(art_files: dict[str, bytes], current_raw: str) -> tuple[dict, 
                 refs.append(rel)
         urls = []
         for u in IMG_SRC_RE.findall(current_raw):
+            if UPLOADS_PATH not in u:
+                continue  # affiliate card image or pixel: kept as written in post.md
             if u not in urls:
                 urls.append(u)
         if len(refs) != len(urls):
