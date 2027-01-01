@@ -1,0 +1,22 @@
+/* guide.ketogenic.press 追加CSS：広告表記の枠と画像キャプション（2027-01-01 福士さんの指摘） */
+.entry-content .keto-pr {
+  box-sizing: border-box;
+  width: fit-content;
+  max-width: 100%;
+  margin: 0 auto 1.8em;
+  padding: .55em 1.6em;
+  border: 1px solid #bcd3e6;
+  border-radius: 6px;
+  background: #f1f7fc;
+  color: #466a88;
+  font-size: 16px;
+  line-height: 1.6;
+  text-align: center;
+}
+.entry-content figcaption {
+  margin: .5em 0 0;
+  color: #767676;
+  font-size: 14px;
+  line-height: 1.6;
+  text-align: center;
+}
