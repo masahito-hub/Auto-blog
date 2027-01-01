@@ -1,6 +1,7 @@
 """ZIP file processor and Markdown to HTML converter."""
 
 import logging
+import re
 import shutil
 import zipfile
 from pathlib import Path
@@ -11,6 +12,16 @@ import yaml
 from app.config import settings
 
 logger = logging.getLogger(__name__)
+
+PR_NOTICE = "この記事には広告リンクが含まれます。"
+# An image followed, on the very next line, by an all-italic line: "![alt](src)\n*caption*"
+CAPTION_RE = re.compile(r"<p>(<img\b[^>]*>)<br\s*/?>\s*<em>((?:(?!</?(?:em|p)\b).)+)</em></p>", re.S)
+
+
+def decorate(html: str) -> str:
+    """Give the ad notice and image captions the markup the site's CSS styles."""
+    html = html.replace(f"<p>{PR_NOTICE}</p>", f'<p class="keto-pr">{PR_NOTICE}</p>', 1)
+    return CAPTION_RE.sub(r'<figure class="wp-block-image">\1<figcaption>\2</figcaption></figure>', html)
 
 
 class ProcessorError(Exception):
@@ -94,7 +105,7 @@ class PostData:
         Returns:
             HTML string
         """
-        return markdown.markdown(
+        return decorate(markdown.markdown(
             self.content,
             extensions=[
                 "extra",  # Tables, footnotes, etc.
@@ -108,7 +119,7 @@ class PostData:
                     "guess_lang": False,
                 }
             },
-        )
+        ))
 
     def get_featured_image_path(self) -> Path | None:
         """Get absolute path to featured image.
